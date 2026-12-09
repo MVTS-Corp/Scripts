@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # configure-ntp-server.sh
-# 2026-09-19
-# Version: v1.8.0
+# 2026-12-08
+# Version: v1.8.1
 #
 # PURPOSE:
 # Tool to view and configure a Linux host (Debian, Ubuntu, RHEL, or Fedora
@@ -58,6 +58,15 @@
 #   2  invalid arguments; nothing on the system was touched
 #
 # CHANGELOG:
+#   v1.8.1 - Ubuntu 26.04 compatibility: disable_native_sources now also
+#            comments out "sourcedir /etc/chrony/sources.d" in chrony.conf
+#            so distro drop-in files such as Ubuntu 26.04's
+#            ubuntu-ntp-pools.sources (which sets "prefer" on Canonical's
+#            pools) do not silently override the operator's chosen sources.
+#            Unattended mode also detects when sourcedir /etc/chrony/sources.d
+#            or unmanaged native server/pool lines are still active even if
+#            the managed block already matches, and --status lists active
+#            sources.d entries when that directive is enabled.
 #   v1.8.0 - The "NTP Pool for USA" source choice is replaced by a pool
 #            chooser for any country or region: common countries first, then
 #            each continent with a whole-region entry and its countries
@@ -117,7 +126,7 @@ set -f
 # --------------------------------------------------------------------------
 # Globals
 # --------------------------------------------------------------------------
-SCRIPT_VERSION="v1.8.0"
+SCRIPT_VERSION="v1.8.1"
 SOURCES_TAG="NTP-SCRIPT-SOURCES"
 ALLOW_TAG="NTP-SCRIPT-ALLOW"
 STRATUM_TAG="NTP-SCRIPT-STRATUM"
@@ -596,12 +605,22 @@ get_block_lines() {
 }
 
 # Comments out any active server/pool lines outside our managed SOURCES
-# block, so native/default entries do not silently keep being used
-# alongside whatever the operator selects here.
+# block, plus the distro static source directory directive
+# ("sourcedir /etc/chrony/sources.d", used on Ubuntu 26.04 to load
+# ubuntu-ntp-pools.sources with "prefer", which would otherwise override
+# whatever the operator selects here).
 disable_native_sources() {
     sed -i -E "/# BEGIN ${SOURCES_TAG}/,/# END ${SOURCES_TAG}/!{
         s/^([[:space:]]*)(server|pool)([[:space:]].*)\$/\1# \2\3  # disabled by configure-ntp-server.sh/
+        s|^([[:space:]]*)(sourcedir[[:space:]]+/etc/chrony/sources\.d([[:space:]].*)?)\$|\1# \2  # disabled by configure-ntp-server.sh|
     }" "${CHRONY_CONF}"
+}
+
+# Returns 0 when chrony.conf still has active server/pool lines outside our
+# managed SOURCES block or an active "sourcedir /etc/chrony/sources.d" line.
+has_unmanaged_native_sources() {
+    sed "/# BEGIN ${SOURCES_TAG}/,/# END ${SOURCES_TAG}/d" "${CHRONY_CONF}" \
+        | grep -Eq '^[[:space:]]*(server|pool)[[:space:]]|^[[:space:]]*sourcedir[[:space:]]+/etc/chrony/sources\.d([[:space:]]|$)'
 }
 
 # --------------------------------------------------------------------------
@@ -1228,6 +1247,19 @@ view_configuration() {
         echo "(none set by this script yet - showing active config file entries)"
         grep -E '^[[:space:]]*(server|pool)[[:space:]]' "${CHRONY_CONF}" || echo "(no active source lines found)"
     fi
+    if grep -Eq '^[[:space:]]*sourcedir[[:space:]]+/etc/chrony/sources\.d([[:space:]]|$)' "${CHRONY_CONF}" \
+        && [[ -d /etc/chrony/sources.d ]]; then
+        local sf line_out extra_src=""
+        while IFS= read -r sf; do
+            line_out="$(grep -E '^[[:space:]]*(server|pool)[[:space:]]' "${sf}" 2>/dev/null || true)"
+            [[ -n "${line_out}" ]] && extra_src+="${line_out}"$'\n'
+        done < <(find /etc/chrony/sources.d -maxdepth 1 -type f -name '*.sources' 2>/dev/null | sort)
+        extra_src="${extra_src%$'\n'}"
+        if [[ -n "${extra_src}" ]]; then
+            echo "(also active via sourcedir /etc/chrony/sources.d)"
+            echo "${extra_src}"
+        fi
+    fi
 
     echo ""
     echo "-- Allowed subnets --"
@@ -1300,7 +1332,7 @@ run_unattended() {
         done
         want_block="${want_block%$'\n'}"
 
-        if [[ "$(get_block_lines "${SOURCES_TAG}")" == "${want_block}" ]]; then
+        if [[ "$(get_block_lines "${SOURCES_TAG}")" == "${want_block}" ]] && ! has_unmanaged_native_sources; then
             echo "Time sources already set: ${want_list}"
         else
             backup_once

@@ -1,4 +1,4 @@
-README.md v2.4.0 (Last Rev: 2026-10-17)
+README.md v2.4.1 (Last Rev: 2026-12-08)
 
 # Linux NTP Config
 
@@ -238,7 +238,11 @@ There is no separate config file. All settings (time sources, allowed
 subnets, stratum lock) are written directly into chronyd's own config file
 (`/etc/chrony/chrony.conf` on Debian/Ubuntu, `/etc/chrony.conf` on
 RHEL/Fedora family) inside clearly marked, script-managed blocks. A
-timestamped backup of that file is created before every change.
+timestamped backup of that file is created before every change. When
+upstream sources are configured, the script also comments out
+`sourcedir /etc/chrony/sources.d` in `/etc/chrony/chrony.conf` so distro
+drop-in files (such as Ubuntu 26.04's `ubuntu-ntp-pools.sources`) do not
+override the selected servers without modifying package-owned files.
 
 ## Troubleshooting
 
