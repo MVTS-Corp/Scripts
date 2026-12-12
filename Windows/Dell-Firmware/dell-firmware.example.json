@@ -1,0 +1,21 @@
+{
+  "Destination": "C:\\DATA\\Temp\\Dell-Direct",
+  "CatalogUrl": "https://downloads.dell.com/catalog/Catalog.xml.gz",
+  "Groups": {
+    "g14": [
+      "R240", "R340", "R440", "R540", "R640", "R740", "R740XD",
+      "T140", "T340", "T440", "T640",
+      "R6415", "R7415", "R7425"
+    ],
+    "g15": [
+      "R250", "R350", "R450", "R550", "R650", "R650 XS", "R750", "R750 XS",
+      "T150", "T350", "T550",
+      "R6515", "R7515", "R6525", "R7525"
+    ]
+  },
+  "MaxRetries": 3,
+  "TimeoutSec": 600,
+  "MinFreeGB": 20,
+  "FailOnUnmatchedModel": false,
+  "HeartbeatUrl": ""
+}
