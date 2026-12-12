@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 #
 # setup-server.sh
-# 2026-12-08
-# Version: v1.8.1
+# 2026-12-12
+# Version: v1.8.2
 #
 # CHANGELOG:
+#   v1.8.2 - Base packages: added GNU screen alongside tmux in BASE_EXTRA_DEB
+#            and BASE_EXTRA_RPM so all provisioned servers have screen.
 #   v1.8.1 - Netplan/NetworkManager: disable systemd-networkd-wait-online.service
 #            once all netplan files use the NetworkManager renderer and
 #            NetworkManager-wait-online.service is enabled. On Ubuntu Server,
@@ -252,15 +254,15 @@ NOTIFICATIONS_LOCAL="${SCRIPT_DIR}/../Notifications/install.sh"
 LOG_DIR="/var/log/server-setup"
 AUDIT_LOG="${LOG_DIR}/audit.log"
 LOG_RETENTION_DAYS=180
-SCRIPT_VERSION="v1.8.1"
+SCRIPT_VERSION="v1.8.2"
 
 # Package sets for a daily-use production server. The essentials must install
 # (the run stops if they cannot); the extras are best effort, since a repo may
 # not carry every one (htop and a few others need EPEL on RHEL-family hosts).
 BASE_ESSENTIAL_DEB=(ca-certificates curl sudo tar unzip acl net-tools dnsutils network-manager iproute2 procps openssh-server)
 BASE_ESSENTIAL_RPM=(ca-certificates curl sudo tar unzip acl net-tools bind-utils NetworkManager iproute procps-ng openssh-server)
-BASE_EXTRA_DEB=(wget gnupg zip bzip2 xz-utils vim nano less htop tmux git rsync jq lsof psmisc iputils-ping traceroute mtr-tiny tcpdump pciutils bash-completion man-db logrotate)
-BASE_EXTRA_RPM=(wget gnupg2 zip bzip2 xz vim-enhanced nano less htop tmux git rsync jq lsof psmisc iputils traceroute mtr tcpdump pciutils bash-completion man-db logrotate)
+BASE_EXTRA_DEB=(wget gnupg zip bzip2 xz-utils vim nano less htop tmux screen git rsync jq lsof psmisc iputils-ping traceroute mtr-tiny tcpdump pciutils bash-completion man-db logrotate)
+BASE_EXTRA_RPM=(wget gnupg2 zip bzip2 xz vim-enhanced nano less htop tmux screen git rsync jq lsof psmisc iputils traceroute mtr tcpdump pciutils bash-completion man-db logrotate)
 
 EXTRA_ADMINS=()
 SKIP_EXTRA_TOOLS=0
@@ -337,7 +339,7 @@ Usage: sudo ${0##*/} [--admin-user NAME] [--hostname FQDN] [--timezone TZ] [--ye
                      whether to add others.
   --skip-os-update   Skip the full operating system update that runs first.
   --skip-extra-tools Install only the essential packages, not the usual
-                     admin tools (htop, tmux, git, vim, ...).
+                     admin tools (htop, tmux, screen, git, vim, ...).
   --mgmt-subnet CIDRS
                      Management subnet(s), comma separated. SSH and Cockpit
                      are then reachable only from there, and fail2ban never

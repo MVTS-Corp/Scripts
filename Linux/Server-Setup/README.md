@@ -1,4 +1,4 @@
-README.md v1.8.1 (Last Rev: 2026-12-08)
+README.md v1.8.2 (Last Rev: 2026-12-12)
 
 # Server-Setup
 
@@ -21,7 +21,7 @@ AlmaLinux) also detected and supported.
   server is started; one already there is left as the admin set it. Then the
   usual admin tools, best effort (one a repository lacks is skipped with a
   note): `wget`, `gnupg`, `zip`, `bzip2`, `xz`, `vim`, `nano`, `less`, `htop`,
-  `tmux`, `git`, `rsync`, `jq`, `lsof`, `psmisc`, `ping`, `traceroute`, `mtr`,
+  `tmux`, `screen`, `git`, `rsync`, `jq`, `lsof`, `psmisc`, `ping`, `traceroute`, `mtr`,
   `tcpdump`, `pciutils`, bash completion, man pages, `logrotate`, and
   `smartmontools` on real hardware. `--skip-extra-tools` installs only the
   essentials.
