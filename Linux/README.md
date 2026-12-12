@@ -1,4 +1,4 @@
-README.md v1.5.0 (Last Rev: 2026-10-18)
+README.md v1.6.0 (Last Rev: 2026-12-11)
 
 ## Overview
 
@@ -31,6 +31,9 @@ self-contained tool with its own README.
   server (OS update, packages, host name, timezone, firewall, time
   synchronization via NTP-Config, Cockpit, SSH hardening, fail2ban, journald,
   scheduled updates, usr_admin permissions). See `Server-Setup/README.md`.
+- **Ubuntu-LTS-Upgrade/** - pre-flight checks, GNU `screen` session wrapper,
+  and post-upgrade verification for in-place Ubuntu LTS release upgrades. See
+  `Ubuntu-LTS-Upgrade/README.md`.
 - **Updates/** - automated OS patching with email alerting, deployed as a
   cron job. See `Updates/README.md`.
 
