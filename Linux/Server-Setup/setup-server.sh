@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 #
 # setup-server.sh
-# 2026-11-16
-# Version: v1.8.0
+# 2026-12-12
+# Version: v1.8.2
 #
 # CHANGELOG:
+#   v1.8.2 - Base packages: added GNU screen alongside tmux in BASE_EXTRA_DEB
+#            and BASE_EXTRA_RPM so all provisioned servers have screen.
+#   v1.8.1 - Netplan/NetworkManager: disable systemd-networkd-wait-online.service
+#            once all netplan files use the NetworkManager renderer and
+#            NetworkManager-wait-online.service is enabled. On Ubuntu Server,
+#            switching netplan to NetworkManager leaves systemd-networkd with
+#            no managed interfaces, causing systemd-networkd-wait-online.service
+#            to block every boot for its 2-minute timeout before failing.
 #   v1.8.0 - Guest tools: Hyper-V daemons are now enabled and checked (the
 #            KVP daemon is what lets the host see the VM's IP address) and
 #            the step is flagged when it is missing; Ubuntu also gets the
@@ -246,15 +254,15 @@ NOTIFICATIONS_LOCAL="${SCRIPT_DIR}/../Notifications/install.sh"
 LOG_DIR="/var/log/server-setup"
 AUDIT_LOG="${LOG_DIR}/audit.log"
 LOG_RETENTION_DAYS=180
-SCRIPT_VERSION="v1.8.0"
+SCRIPT_VERSION="v1.8.2"
 
 # Package sets for a daily-use production server. The essentials must install
 # (the run stops if they cannot); the extras are best effort, since a repo may
 # not carry every one (htop and a few others need EPEL on RHEL-family hosts).
 BASE_ESSENTIAL_DEB=(ca-certificates curl sudo tar unzip acl net-tools dnsutils network-manager iproute2 procps openssh-server)
 BASE_ESSENTIAL_RPM=(ca-certificates curl sudo tar unzip acl net-tools bind-utils NetworkManager iproute procps-ng openssh-server)
-BASE_EXTRA_DEB=(wget gnupg zip bzip2 xz-utils vim nano less htop tmux git rsync jq lsof psmisc iputils-ping traceroute mtr-tiny tcpdump pciutils bash-completion man-db logrotate)
-BASE_EXTRA_RPM=(wget gnupg2 zip bzip2 xz vim-enhanced nano less htop tmux git rsync jq lsof psmisc iputils traceroute mtr tcpdump pciutils bash-completion man-db logrotate)
+BASE_EXTRA_DEB=(wget gnupg zip bzip2 xz-utils vim nano less htop tmux screen git rsync jq lsof psmisc iputils-ping traceroute mtr-tiny tcpdump pciutils bash-completion man-db logrotate)
+BASE_EXTRA_RPM=(wget gnupg2 zip bzip2 xz vim-enhanced nano less htop tmux screen git rsync jq lsof psmisc iputils traceroute mtr tcpdump pciutils bash-completion man-db logrotate)
 
 EXTRA_ADMINS=()
 SKIP_EXTRA_TOOLS=0
@@ -331,7 +339,7 @@ Usage: sudo ${0##*/} [--admin-user NAME] [--hostname FQDN] [--timezone TZ] [--ye
                      whether to add others.
   --skip-os-update   Skip the full operating system update that runs first.
   --skip-extra-tools Install only the essential packages, not the usual
-                     admin tools (htop, tmux, git, vim, ...).
+                     admin tools (htop, tmux, screen, git, vim, ...).
   --mgmt-subnet CIDRS
                      Management subnet(s), comma separated. SSH and Cockpit
                      are then reachable only from there, and fail2ban never
@@ -754,7 +762,7 @@ print_provisioning_plan() {
     if command -v netplan >/dev/null 2>&1 && [[ -e "${netplan_files[0]}" ]] && [[ -n "$plan_ifupdown" ]]; then
         netplan_txt="Skipped: ifupdown configures ${plan_ifupdown} in /etc/network/interfaces, so netplan does not set this host's addresses. Switching netplan to NetworkManager here could remove the address and cut the host off, so nothing is changed."
     elif command -v netplan >/dev/null 2>&1 && [[ -e "${netplan_files[0]}" ]]; then
-        netplan_txt="Set the netplan renderer to NetworkManager in /etc/netplan (a timestamped backup of each edited file is kept). It is validated but NOT applied live; it takes effect on 'sudo netplan apply' or the next reboot."
+        netplan_txt="Set the netplan renderer to NetworkManager in /etc/netplan (a timestamped backup of each edited file is kept), and disable systemd-networkd-wait-online.service (with NetworkManager-wait-online.service enabled) so boot does not stall for 2 minutes waiting on systemd-networkd. It is validated but NOT applied live; it takes effect on 'sudo netplan apply' or the next reboot."
         if command -v dracut >/dev/null 2>&1 && command -v update-initramfs >/dev/null 2>&1; then
             netplan_txt+=" This host builds its initramfs with dracut, so networking is also kept out of the initramfs so the static address is used at boot; that rebuilds the initramfs now and applies from the next boot."
         fi
@@ -1399,6 +1407,42 @@ configure_initramfs_no_network() {
 }
 
 # ---------------------------------------------------------------------------
+# 4b. Avoid a 2-minute boot stall from systemd-networkd-wait-online.service
+#     once netplan hands every interface to NetworkManager.
+# ---------------------------------------------------------------------------
+configure_network_wait_online() {
+    if ! command -v systemctl >/dev/null 2>&1; then
+        return 0
+    fi
+
+    # Enable NetworkManager and its wait-online unit for boot without
+    # restarting NetworkManager live (avoids disrupting an active SSH session).
+    if systemctl cat NetworkManager.service >/dev/null 2>&1 \
+        && ! systemctl is-enabled --quiet NetworkManager.service 2>/dev/null; then
+        timeout 30 systemctl enable NetworkManager.service >/dev/null 2>&1 || true
+    fi
+    if systemctl cat NetworkManager-wait-online.service >/dev/null 2>&1 \
+        && ! systemctl is-enabled --quiet NetworkManager-wait-online.service 2>/dev/null; then
+        timeout 30 systemctl enable NetworkManager-wait-online.service >/dev/null 2>&1 || true
+    fi
+
+    if ! systemctl is-enabled --quiet systemd-networkd-wait-online.service 2>/dev/null; then
+        log_info "  boot wait: systemd-networkd-wait-online.service already disabled or absent, skipping."
+        return 0
+    fi
+
+    # Fail safe: only disable systemd-networkd-wait-online.service when
+    # NetworkManager-wait-online.service is confirmed enabled to take its place.
+    if ! systemctl is-enabled --quiet NetworkManager-wait-online.service 2>/dev/null; then
+        log_warn "  boot wait: NetworkManager-wait-online.service is not enabled; leaving systemd-networkd-wait-online.service unchanged."
+        return 0
+    fi
+
+    timeout 30 systemctl disable systemd-networkd-wait-online.service
+    log_info "  boot wait: disabled systemd-networkd-wait-online.service (NetworkManager-wait-online.service now handles network-online.target; prevents a 2-minute boot hang)."
+}
+
+# ---------------------------------------------------------------------------
 # 4. netplan renderer (Debian/Ubuntu with netplan only - no-op elsewhere,
 #    including all of Fedora/RHEL which do not use netplan)
 # ---------------------------------------------------------------------------
@@ -1460,6 +1504,7 @@ configure_netplan_renderer() {
     fi
 
     configure_initramfs_no_network
+    configure_network_wait_online
 }
 
 # ---------------------------------------------------------------------------

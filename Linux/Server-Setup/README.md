@@ -1,4 +1,4 @@
-README.md v1.8.0 (Last Rev: 2026-11-16)
+README.md v1.8.2 (Last Rev: 2026-12-12)
 
 # Server-Setup
 
@@ -21,7 +21,7 @@ AlmaLinux) also detected and supported.
   server is started; one already there is left as the admin set it. Then the
   usual admin tools, best effort (one a repository lacks is skipped with a
   note): `wget`, `gnupg`, `zip`, `bzip2`, `xz`, `vim`, `nano`, `less`, `htop`,
-  `tmux`, `git`, `rsync`, `jq`, `lsof`, `psmisc`, `ping`, `traceroute`, `mtr`,
+  `tmux`, `screen`, `git`, `rsync`, `jq`, `lsof`, `psmisc`, `ping`, `traceroute`, `mtr`,
   `tcpdump`, `pciutils`, bash completion, man pages, `logrotate`, and
   `smartmontools` on real hardware. `--skip-extra-tools` installs only the
   essentials.
@@ -336,6 +336,14 @@ dracut's own config), or if `/etc/dracut.conf.d/10-no-network.conf`
 already exists with different content. To undo it, delete that file and
 run `sudo update-initramfs -u`.
 
+**Boot wait (`systemd-networkd-wait-online.service`).** On Ubuntu Server,
+switching netplan to NetworkManager leaves `systemd-networkd` managing no
+links, so `systemd-networkd-wait-online.service` waits its full 2-minute
+timeout on every boot before failing. Once netplan uses the NetworkManager
+renderer, the script ensures `NetworkManager-wait-online.service` is enabled
+and disables `systemd-networkd-wait-online.service`. To undo it, run
+`sudo systemctl enable systemd-networkd-wait-online.service`.
+
 ### Re-running
 
 Every step is safe to run again - already-installed packages are
@@ -427,6 +435,12 @@ Newest first. Versions are `setup-server.sh` versions; the full technical
 detail for each is in the changelog at the top of the script. Server-Setup
 runs straight from `main` and is not tagged; the release channels described
 in the top-level README apply to NTP-Config, which this tool calls.
+
+### v1.8.1 (2026-12-08)
+
+- Netplan/NetworkManager: ensures `NetworkManager-wait-online.service` is
+  enabled and disables `systemd-networkd-wait-online.service` so Ubuntu Server
+  boots do not stall for 2 minutes waiting on `systemd-networkd`.
 
 ### v1.8.0 (2026-11-16)
 
