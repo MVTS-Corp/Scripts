@@ -1,4 +1,4 @@
-README.md v1.8.2 (Last Rev: 2026-12-12)
+README.md v1.8.3 (Last Rev: 2026-12-13)
 
 # Server-Setup
 
@@ -127,7 +127,8 @@ sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/MVTS-Corp/Scripts/m
 ```
 
 Or naming a different admin user (`bootstrap` is just the script's `$0`
-placeholder and must be there):
+placeholder; `bootstrap.sh` v1.0.4+ also recovers a leading `--` flag or
+`-h` if the placeholder is omitted):
 
 ```bash
 sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/MVTS-Corp/Scripts/main/Linux/Server-Setup/bootstrap.sh)" bootstrap --admin-user jsmith
@@ -327,14 +328,22 @@ leftover DHCP address instead of applying your static netplan profile,
 and the host boots on a DHCP address until someone runs `netplan apply`.
 To prevent this, the script copies Ubuntu's own dracut profile
 (`/usr/lib/dracut/dracut.conf.d/no-network/10-no-network.conf`) to
-`/etc/dracut.conf.d/10-no-network.conf` and rebuilds the initramfs with
-`update-initramfs -u`, so kernel updates keep building it that way. It
+`/etc/dracut.conf.d/10-no-network.conf` (plus
+`/etc/dracut.conf.d/11-mvts-no-dyn-netconf.conf` when `dyn-netconf` is
+installed, because `dyn-netconf` depends on `systemd-networkd` and
+`10-no-network.conf` omits `systemd-networkd`) and rebuilds the initramfs
+with `update-initramfs -u`, so kernel updates keep building it that way. It
 takes effect on the next boot. It is skipped, with a warning, if the host
 looks like it needs the network in early boot (network root, iSCSI/NFS,
 `ip=`/`rd.neednet` on the kernel command line, or network settings in
 dracut's own config), or if `/etc/dracut.conf.d/10-no-network.conf`
-already exists with different content. To undo it, delete that file and
-run `sudo update-initramfs -u`.
+already exists with different content. To undo it, delete those files and
+run `sudo update-initramfs -u`:
+
+```bash
+sudo rm -f /etc/dracut.conf.d/10-no-network.conf /etc/dracut.conf.d/11-mvts-no-dyn-netconf.conf
+sudo update-initramfs -u
+```
 
 **Boot wait (`systemd-networkd-wait-online.service`).** On Ubuntu Server,
 switching netplan to NetworkManager leaves `systemd-networkd` managing no
@@ -364,6 +373,7 @@ valid values.
 | `/var/log/server-setup/` | Per-run logs, `setup-<timestamp>.log` (kept 180 days) |
 | `/var/log/server-setup/audit.log` | Append-only record of items flagged for review (NTP step failures); created on the first one, never pruned automatically |
 | `/etc/dracut.conf.d/10-no-network.conf` | dracut hosts only: keeps networking out of the initramfs (see netplan above) |
+| `/etc/dracut.conf.d/11-mvts-no-dyn-netconf.conf` | dracut hosts with `dyn-netconf`: omits `dyn-netconf` alongside `10-no-network.conf` |
 | `/etc/ssh/sshd_config.d/00-mvts-hardening.conf` | SSH hardening drop-in (see Security baselines) |
 | `/etc/fail2ban/jail.d/50-mvts-baseline.local` | fail2ban baseline: sshd jail, escalating bans |
 | `/etc/systemd/journald.conf.d/50-mvts-baseline.conf` | Persistent journal with a size and age cap |
@@ -425,6 +435,12 @@ Debian/Ubuntu log-reading convention `Linux/Updates` and
   1-click `bootstrap.sh` install always has the whole repo already, so
   this path is not used there). Check network connectivity to
   raw.githubusercontent.com, or clone the full repo instead.
+- **`Could not execute systemctl: at /usr/bin/deb-systemd-invoke line 148.`
+  during Hyper-V guest tools install** - benign Ubuntu
+  `linux-cloud-tools-common` post-install output on first boot before udev
+  tags `/dev/vmbus/hv_kvp` for systemd. `setup-server.sh` (`v1.8.3+`)
+  reloads and triggers udev for `vmbus!hv_*` devices and starts
+  `hv-kvp-daemon` immediately afterward.
 - **Where's the run log?** - `/var/log/server-setup/setup-<timestamp>.log`,
   one per run, kept 180 days. Readable by root, `usr_admin`, and (where
   present) `adm`; nobody else.
@@ -435,6 +451,23 @@ Newest first. Versions are `setup-server.sh` versions; the full technical
 detail for each is in the changelog at the top of the script. Server-Setup
 runs straight from `main` and is not tagged; the release channels described
 in the top-level README apply to NTP-Config, which this tool calls.
+
+### v1.8.3 (2026-12-13)
+
+- dracut (`configure_initramfs_no_network`): adds
+  `/etc/dracut.conf.d/11-mvts-no-dyn-netconf.conf` when `dyn-netconf` is
+  present on Ubuntu 26.04 so `update-initramfs -u` no longer logs
+  `Module 'dyn-netconf' depends on module 'systemd-networkd', which can't be installed`.
+  Excludes managed dracut drop-ins from the early-boot network check so
+  re-runs work cleanly, and verifies `dyn-netconf` is absent in `lsinitrd`.
+- Guest tools (Hyper-V): links `/usr/libexec/hypervkvpd/*` helpers and
+  reloads/triggers udev for `vmbus!hv_*` devices before starting services,
+  preventing the initial `hv-kvp-daemon.service` `BindsTo` dependency
+  failure; checks `BindsTo` `.device` units and separates running vs standby
+  services accurately.
+- `bootstrap.sh` (`v1.0.4`, alongside `Ubuntu-LTS-Upgrade/bootstrap.sh`
+  `v1.0.1`): recovers a leading `--` flag or `-h` when `bash -c` consumes
+  it into `$0` because the placeholder word was omitted.
 
 ### v1.8.1 (2026-12-08)
 

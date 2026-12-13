@@ -1,10 +1,24 @@
 #!/usr/bin/env bash
 #
 # setup-server.sh
-# 2026-12-12
-# Version: v1.8.2
+# 2026-12-13
+# Version: v1.8.3
 #
 # CHANGELOG:
+#   v1.8.3 - Dracut and Hyper-V fixes found on Ubuntu 26.04:
+#            * dracut: Ubuntu's 10-no-network.conf omits systemd-networkd and
+#              net-lib, leaving dyn-netconf active and causing
+#              "Module 'dyn-netconf' depends on module 'systemd-networkd'" on
+#              initramfs rebuilds. Added companion drop-in
+#              11-mvts-no-dyn-netconf.conf when dyn-netconf is present,
+#              excluded managed drop-ins from the early-boot network check so
+#              re-runs work, and checked dyn-netconf in lsinitrd.
+#            * Guest tools (Hyper-V): linked /usr/libexec/hypervkvpd/* helpers
+#              and reloaded/triggered udev for vmbus!hv_* devices before
+#              starting daemons so hv-kvp-daemon.service does not fail its
+#              BindsTo device dependency on initial install; skipped starting
+#              services whose BindsTo device is absent instead of hiding
+#              errors, and separated running vs standby services accurately.
 #   v1.8.2 - Base packages: added GNU screen alongside tmux in BASE_EXTRA_DEB
 #            and BASE_EXTRA_RPM so all provisioned servers have screen.
 #   v1.8.1 - Netplan/NetworkManager: disable systemd-networkd-wait-online.service
@@ -254,7 +268,7 @@ NOTIFICATIONS_LOCAL="${SCRIPT_DIR}/../Notifications/install.sh"
 LOG_DIR="/var/log/server-setup"
 AUDIT_LOG="${LOG_DIR}/audit.log"
 LOG_RETENTION_DAYS=180
-SCRIPT_VERSION="v1.8.2"
+SCRIPT_VERSION="v1.8.3"
 
 # Package sets for a daily-use production server. The essentials must install
 # (the run stops if they cannot); the extras are best effort, since a repo may
@@ -1361,6 +1375,7 @@ install_cockpit() {
 configure_initramfs_no_network() {
     local src="/usr/lib/dracut/dracut.conf.d/no-network/10-no-network.conf"
     local dest="/etc/dracut.conf.d/10-no-network.conf"
+    local dyn_dest="/etc/dracut.conf.d/11-mvts-no-dyn-netconf.conf"
 
     if ! command -v dracut >/dev/null 2>&1 \
         || ! command -v update-initramfs >/dev/null 2>&1 \
@@ -1368,19 +1383,61 @@ configure_initramfs_no_network() {
         log_info "  initramfs: dracut's no-network profile is not available on this host; nothing to do."
         return 0
     fi
-    if [[ -f "$dest" ]] && cmp -s "$src" "$dest"; then
-        log_info "  initramfs: dracut no-network profile already installed, skipping."
-        return 0
+
+    local need_dyn_omit=0
+    if ! grep -qw 'dyn-netconf' "$src" 2>/dev/null \
+        && { compgen -G '/usr/lib/dracut/modules.d/*dyn-netconf' >/dev/null 2>&1 \
+             || dracut --list-modules 2>/dev/null | grep -qx 'dyn-netconf'; }; then
+        need_dyn_omit=1
     fi
-    if [[ -e "$dest" ]]; then
-        log_warn "  initramfs: $dest already exists with different content; leaving it alone. If this host boots on a DHCP address until 'netplan apply', make sure it omits net-lib and systemd-networkd."
+    local dyn_body
+    dyn_body='# Managed by MVTS Server-Setup. Omit dyn-netconf alongside 10-no-network.conf
+# because dyn-netconf depends on systemd-networkd, which 10-no-network.conf omits.
+omit_dracutmodules+=" dyn-netconf "'
+
+    local dest_ready=0 dyn_ready=0
+    if [[ -f "$dest" ]]; then
+        if cmp -s "$src" "$dest"; then
+            dest_ready=1
+        else
+            log_warn "  initramfs: $dest already exists with different content; leaving it alone. If this host boots on a DHCP address until 'netplan apply', make sure it omits net-lib and systemd-networkd."
+            return 0
+        fi
+    fi
+
+    if (( ! need_dyn_omit )); then
+        dyn_ready=1
+    elif [[ -f "$dyn_dest" ]]; then
+        if [[ "$(cat "$dyn_dest")" == "$dyn_body" ]]; then
+            dyn_ready=1
+        elif ! grep -q 'Managed by MVTS Server-Setup' "$dyn_dest" 2>/dev/null; then
+            log_warn "  initramfs: $dyn_dest already exists with custom content; leaving it alone."
+            dyn_ready=1
+        fi
+    elif [[ -e "$dyn_dest" ]]; then
+        log_warn "  initramfs: $dyn_dest exists and is not a regular file; leaving it alone."
+        dyn_ready=1
+    fi
+
+    if (( dest_ready && dyn_ready )); then
+        log_info "  initramfs: dracut no-network profile already installed, skipping."
         return 0
     fi
 
     # Only safe when nothing in early boot needs the network (network root,
     # iSCSI, NFS): skip, and say so, if anything suggests otherwise.
-    local dracut_conf
-    dracut_conf="$(grep -hsvE '^[[:space:]]*#' /etc/dracut.conf /etc/dracut.conf.d/*.conf || true)"
+    # Exclude the two drop-ins managed here so re-running after 10-no-network.conf
+    # is already in place does not self-match "systemd-networkd".
+    local dracut_conf="" cf other_confs=()
+    [[ -f /etc/dracut.conf ]] && other_confs+=(/etc/dracut.conf)
+    for cf in /etc/dracut.conf.d/*.conf; do
+        [[ -f "$cf" ]] || continue
+        [[ "$cf" == "$dest" || "$cf" == "$dyn_dest" ]] && continue
+        other_confs+=("$cf")
+    done
+    if (( ${#other_confs[@]} )); then
+        dracut_conf="$(grep -hsvE '^[[:space:]]*#' "${other_confs[@]}" || true)"
+    fi
     if grep -qE '(^| )(netroot=|nfsroot=|ip=|rd\.neednet|root=(nfs|iscsi|cifs|nbd))' /proc/cmdline \
         || [[ "$(findmnt -no FSTYPE / 2>/dev/null || true)" =~ ^(nfs|nfs4|cifs|9p|fuse.*)$ ]] \
         || grep -qE 'network|nfs|iscsi|livenet|netroot' <<<"$dracut_conf"; then
@@ -1389,15 +1446,26 @@ configure_initramfs_no_network() {
     fi
 
     log_info "  initramfs: installing dracut's no-network profile and rebuilding the initramfs (takes a minute)..."
-    install -m 644 "$src" "$dest"
+    mkdir -p /etc/dracut.conf.d
+    local installed_dest=0 installed_dyn=0
+    if (( ! dest_ready )); then
+        install -m 644 "$src" "$dest"
+        installed_dest=1
+    fi
+    if (( ! dyn_ready )); then
+        printf '%s\n' "$dyn_body" > "$dyn_dest"
+        chmod 644 "$dyn_dest"
+        installed_dyn=1
+    fi
     if ! timeout 600 update-initramfs -u; then
-        rm -f "$dest"
-        die "update-initramfs failed. Removed $dest so future initramfs builds are unaffected; check /boot before rebooting."
+        (( installed_dest )) && rm -f "$dest"
+        (( installed_dyn )) && rm -f "$dyn_dest"
+        die "update-initramfs failed. Reverted newly added dracut config(s) so future initramfs builds are unaffected; check /boot before rebooting."
     fi
 
     if command -v lsinitrd >/dev/null 2>&1; then
         local leftover
-        leftover="$(lsinitrd 2>/dev/null | grep -ciE 'systemd-networkd|net-lib' || true)"
+        leftover="$(lsinitrd 2>/dev/null | grep -ciE 'systemd-networkd|net-lib|dyn-netconf' || true)"
         if [[ "${leftover:-0}" -ne 0 ]]; then
             log_warn "  initramfs: still lists ${leftover} networking entries after the rebuild (lsinitrd checks the running kernel's image, which may not be the one just rebuilt if a newer kernel is installed)."
             return 0
@@ -1849,23 +1917,57 @@ install_guest_tools() {
     if [[ "$virt" == "microsoft" && "$DISTRO_ID" == "ubuntu" ]]; then
         pkg_install "linux-tools-$(uname -r)" "linux-cloud-tools-$(uname -r)" >/dev/null 2>&1 \
             || log_info "  No linux-cloud-tools package for kernel $(uname -r); relying on the metapackages."
+        # Link KVP helpers before starting hv-kvp-daemon so the daemon finds
+        # them immediately on startup.
+        if ! link_hyperv_kvp_helpers; then
+            flag_step "Guest tools" "Hyper-V KVP helper scripts not found; the host may not see this VM's DNS/DHCP details."
+        fi
     fi
 
-    local svc enabled=() unit_files
+    # Reload and trigger udev for Hyper-V VMBus misc devices so systemd creates
+    # sys-devices-virtual-misc-vmbus\x21hv_*.device immediately on first install
+    # (otherwise hv-kvp-daemon.service fails its BindsTo dependency until reboot).
+    if [[ "$virt" == "microsoft" ]] && command -v udevadm >/dev/null 2>&1; then
+        timeout 30 udevadm control --reload-rules >/dev/null 2>&1 || true
+        timeout 30 udevadm trigger --action=add --subsystem-match=misc --sysname-match='vmbus!hv_*' >/dev/null 2>&1 || true
+        timeout 30 udevadm settle --timeout=15 >/dev/null 2>&1 || true
+    fi
+
+    local svc unit_files running=() standby=()
+    local bound_dev missing_dev start_err=""
     unit_files="$(systemctl list-unit-files --type=service --no-legend 2>/dev/null | awk '{print $1}')"
     for svc in "${svcs[@]}"; do
         grep -qx "${svc}.service" <<<"$unit_files" || continue
-        if timeout 60 systemctl enable --now "$svc" >/dev/null 2>&1 \
-            || timeout 60 systemctl start "$svc" >/dev/null 2>&1; then
-            enabled+=("$svc")
+        timeout 30 systemctl enable "$svc" >/dev/null 2>&1 || true
+
+        missing_dev=""
+        while IFS= read -r bound_dev; do
+            [[ "$bound_dev" == *.device ]] || continue
+            if ! systemctl is-active --quiet "$bound_dev" 2>/dev/null; then
+                missing_dev="$bound_dev"
+                break
+            fi
+        done < <(systemctl show -p BindsTo --value "${svc}.service" 2>/dev/null | tr ' ' '\n')
+
+        if [[ -n "$missing_dev" ]]; then
+            standby+=("$svc")
+            log_info "  ${svc} is enabled; waiting for device ${missing_dev} (starts automatically once the hypervisor exposes the channel or after reboot)."
+            continue
+        fi
+
+        if start_err="$(timeout 30 systemctl start "$svc" 2>&1)"; then
+            if systemctl is-active --quiet "$svc" 2>/dev/null; then
+                running+=("$svc")
+            else
+                standby+=("$svc")
+            fi
         else
-            log_info "  ${svc} is installed; it starts on its own once the hypervisor exposes its agent channel."
+            log_warn "  ${svc} failed to start: $(head -n1 <<<"$start_err")"
+            standby+=("$svc")
         fi
     done
-    (( ${#enabled[@]} )) && log_info "  Services running: ${enabled[*]}"
-    if [[ "$virt" == "microsoft" && "$DISTRO_ID" == "ubuntu" ]] && ! link_hyperv_kvp_helpers; then
-        flag_step "Guest tools" "Hyper-V KVP helper scripts not found; the host may not see this VM's DNS/DHCP details."
-    fi
+    (( ${#running[@]} )) && log_info "  Services running: ${running[*]}"
+    (( ${#standby[@]} )) && log_info "  Services enabled (waiting for hypervisor channel): ${standby[*]}"
     if [[ "$virt" == "microsoft" ]] && ! grep -qE '^hv-kvp-daemon\.service|^hypervkvpd\.service' <<<"$unit_files"; then
         flag_step "Guest tools" "Hyper-V KVP daemon unit not found; the host may not show this VM's IP address. A reboot into the matching kernel may be needed."
         GUEST_OUTCOME="installed, KVP daemon missing - flagged for review"
