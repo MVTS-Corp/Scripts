@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 #
 # bootstrap.sh
-# 2026-10-18
-# Version: v1.0.3
+# 2026-12-13
+# Version: v1.0.4
 #
 # CHANGELOG:
+#   v1.0.4 - Recover a flag-shaped $0 when invoked via `bash -c "..." --flag`
+#            without a placeholder word before the flags, so options such as
+#            --skip-ssh-hardening are not silently dropped from "$@".
 #   v1.0.3 - Installs curl and tar itself when the host does not have them
 #            (common on minimal images) instead of stopping.
 #   v1.0.2 - Wording only: setup-server.sh no longer requires an admin user,
@@ -35,6 +38,16 @@
 #   curl -fsSL https://raw.githubusercontent.com/MVTS-Corp/Scripts/main/Linux/Server-Setup/bootstrap.sh | sudo bash -s -- --admin-user jsmith --yes
 
 set -euo pipefail
+
+# `bash -c "..." --flag` assigns the first word after the script to $0
+# rather than $1, silently dropping it from "$@". Recover a flag-shaped $0
+# (ignoring a bare "--" placeholder and login-shell names like "-bash") so
+# flags like --skip-ssh-hardening are never silently lost.
+setup_args=("$@")
+if [[ "$0" == --?* || "$0" == "-h" ]]; then
+    echo "Note: bash -c consumed '$0' as \$0 (missing placeholder word before flags); forwarding it to setup-server.sh." >&2
+    setup_args=("$0" "${setup_args[@]}")
+fi
 
 REPO_TARBALL_URL="https://github.com/MVTS-Corp/Scripts/archive/refs/heads/main.tar.gz"
 INSTALL_SUBPATH="Linux/Server-Setup"
@@ -91,4 +104,4 @@ fi
 chmod +x "$INSTALL_DIR_SRC/setup-server.sh"
 # Not exec'd: exec replaces this process image, which would skip the EXIT
 # trap above and leak $TMP_DIR on every successful run.
-"$INSTALL_DIR_SRC/setup-server.sh" "$@" < /dev/tty
+"$INSTALL_DIR_SRC/setup-server.sh" ${setup_args[@]+"${setup_args[@]}"} < /dev/tty
