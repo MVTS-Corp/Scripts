@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 #
 # gitea-restore.sh
-# 2026-08-12
-# Version: v3.0.10
+# 2026-12-30
+# Version: v3.1.0
 #
 # CHANGELOG:
+#   v3.1.0 - --test-restore can now import the database. Set
+#            TEST_RESTORE_DB_IMAGE to start a throwaway MySQL container on
+#            an internal (no outbound) network, import gitea-db.sql with
+#            restore-db-mysql.sh, and require /api/healthz to pass. A run
+#            without a database import now says so in its email, and a
+#            configured import no longer tolerates a DB connection crash.
 #   v3.0.10 - v3.0.9's DB-unreachable detection piped "docker logs"
 #             straight into grep. Under pipefail (set above), a
 #             non-zero exit from "docker logs" itself - which happened
@@ -361,6 +367,8 @@ RESTORE_TEST_CONTAINER_PREFIX="${RESTORE_TEST_CONTAINER_PREFIX:-gitea-test-resto
 RESTORE_TEST_PORT="${RESTORE_TEST_PORT:-3080}"
 RESTORE_TEST_DATA_MOUNT="${RESTORE_TEST_DATA_MOUNT:-/data}"
 RESTORE_TEST_HEALTH_GRACE_SECONDS="${RESTORE_TEST_HEALTH_GRACE_SECONDS:-60}"
+# Empty keeps the old behavior (files only, database not tested).
+TEST_RESTORE_DB_IMAGE="${TEST_RESTORE_DB_IMAGE:-}"
 for numeric_var in RESTORE_TIMEOUT RESTORE_TEST_PORT RESTORE_TEST_HEALTH_GRACE_SECONDS; do
     if ! [[ "${!numeric_var}" =~ ^[0-9]+$ ]]; then
         die "${numeric_var}='${!numeric_var}' in ${CONF_FILE} is not a positive integer."
@@ -582,8 +590,47 @@ log INFO "Archive extracted to ${EXTRACT_DIR}."
 # period - proves the restored data did not crash Gitea outright), the
 # rest informational only, per the tiered health check pattern.
 # ---------------------------------------------------------------------------
+# Value of KEY in [SECTION] of an ini file, with surrounding quotes removed.
+ini_get() {
+    awk -v s="[$1]" -v k="$2" '
+        { sub(/\r$/, "") }
+        /^\[/ { insec = ($0 == s); next }
+        insec {
+            i = index($0, "="); if (!i) next
+            n = substr($0, 1, i - 1); gsub(/^[ \t]+|[ \t]+$/, "", n)
+            if (n != k) next
+            v = substr($0, i + 1); gsub(/^[ \t]+|[ \t]+$/, "", v)
+            if (v ~ /^".*"$/ || v ~ /^`.*`$/) v = substr(v, 2, length(v) - 2)
+            print v; exit
+        }' "$3"
+}
+
+# With a real database behind it, the only pass is a healthy /api/healthz.
+# Checked from inside the container: an internal network publishes no ports.
+db_health_check() {
+    local target="$1" ini="$2"
+    local port scheme waited=0 limit=$RESTORE_TEST_HEALTH_GRACE_SECONDS
+    (( limit < 300 )) && limit=300
+    port="$(ini_get server HTTP_PORT "$ini")"
+    scheme="$(ini_get server PROTOCOL "$ini")"
+    [[ "$scheme" == "https" ]] || scheme="http"
+    while (( waited < limit )); do
+        sleep 5
+        waited=$(( waited + 5 ))
+        if timeout 15 docker exec "$target" curl -fsSk "${scheme}://127.0.0.1:${port:-3000}/api/healthz" >/dev/null 2>&1; then
+            log INFO "${target} passed /api/healthz with the imported database."
+            return 0
+        fi
+    done
+    die "${target} did not pass /api/healthz within ${limit}s with the imported database."
+}
+
 health_check() {
     local target="$1" http_port="${2:-}"
+    if [[ -n "${TEST_APP_INI:-}" ]]; then
+        db_health_check "$target" "$TEST_APP_INI"
+        return 0
+    fi
     log INFO "Waiting up to ${RESTORE_TEST_HEALTH_GRACE_SECONDS}s for ${target} to come up..."
     local waited=0
     while (( waited < RESTORE_TEST_HEALTH_GRACE_SECONDS )); do
@@ -602,7 +649,7 @@ health_check() {
             # wrong with the restore itself. A real --restore has no such
             # excuse (it runs on the real network) and is not given this
             # tolerance - any crash there is treated as a genuine failure.
-            if [[ -n "$http_port" ]]; then
+            if [[ -n "$http_port" && -z "${TEST_RESTORE_DB_CMD:-}" ]]; then
                 # Captured separately, not piped straight into grep: under
                 # pipefail (set above), a non-zero exit from "docker logs"
                 # itself (e.g. against an already-exited container) would
@@ -742,9 +789,49 @@ if [[ "$MODE" == "test-restore" ]]; then
         log INFO "Tearing down test-restore container and volume..."
         timeout 15 docker rm -f "$TEST_NAME" >/dev/null 2>&1 || true
         timeout 15 docker volume rm "$TEST_VOLUME" >/dev/null 2>&1 || true
+        # -v also removes the MySQL image's anonymous data volume.
+        timeout 60 docker rm -f -v "$TEST_DB_NAME" >/dev/null 2>&1 || true
+        timeout 15 docker network rm "$TEST_NET" >/dev/null 2>&1 || true
         rm -rf "$EXTRACT_DIR"
     }
+    TEST_DB_NAME="${TEST_NAME}-db"
+    TEST_NET="${TEST_NAME}-net"
     trap teardown_test EXIT
+
+    test_db_hook="${TEST_RESTORE_DB_CMD:-}"
+    test_net_args=(-p "${RESTORE_TEST_PORT}:3000")
+    if [[ -n "$TEST_RESTORE_DB_IMAGE" ]]; then
+        FAILED_CONTEXT="Creating isolated test database"
+        app_ini_rel="${GITEA_APP_INI#"${APP_DATA_ROOT}"/}"
+        TEST_APP_INI="${EXTRACT_DIR}/app-data-root/${app_ini_rel}"
+        [[ -f "$TEST_APP_INI" ]] || die "No app.ini in the archive at ${app_ini_rel}."
+        [[ "$(ini_get database DB_TYPE "$TEST_APP_INI")" == "mysql" ]] \
+            || die "TEST_RESTORE_DB_IMAGE only supports DB_TYPE = mysql."
+        db_host="$(ini_get database HOST "$TEST_APP_INI")"
+        db_host="${db_host%%:*}"
+        [[ -n "$db_host" ]] || die "No database HOST in app.ini."
+        timeout 30 docker network create --internal "$TEST_NET" >/dev/null
+        # Passed through the environment so no password is on a command line.
+        MYSQL_DATABASE="$(ini_get database NAME "$TEST_APP_INI")" \
+        MYSQL_USER="$(ini_get database USER "$TEST_APP_INI")" \
+        MYSQL_PASSWORD="$(ini_get database PASSWD "$TEST_APP_INI")" \
+        MYSQL_ROOT_PASSWORD="$(head -c 24 /dev/urandom | base64 | tr -d '/+=')" \
+            timeout 300 docker run -d --name "$TEST_DB_NAME" \
+                --network "$TEST_NET" --network-alias "$db_host" \
+                -e MYSQL_DATABASE -e MYSQL_USER -e MYSQL_PASSWORD -e MYSQL_ROOT_PASSWORD \
+                "$TEST_RESTORE_DB_IMAGE" >/dev/null \
+            || die "Failed to start the test database from ${TEST_RESTORE_DB_IMAGE}."
+        # TCP ping: the image's first-run setup server only listens on a socket.
+        db_waited=0
+        until timeout 10 docker exec "$TEST_DB_NAME" mysqladmin ping -h127.0.0.1 --silent >/dev/null 2>&1; do
+            (( db_waited >= 300 )) && die "Test database did not become ready."
+            sleep 5
+            db_waited=$(( db_waited + 5 ))
+        done
+        export SKIP_PRE_RESTORE_DUMP=1
+        test_db_hook="bash '${SCRIPT_DIR}/restore-db-mysql.sh' '${TEST_DB_NAME}'"
+        test_net_args=(--network "$TEST_NET")
+    fi
 
     FAILED_CONTEXT="Resolving image for test-restore"
     PROD_IMAGE="$(timeout 15 docker inspect -f '{{.Config.Image}}' "$GITEA_CONTAINER_NAME" 2>/dev/null || echo "")"
@@ -756,7 +843,7 @@ if [[ "$MODE" == "test-restore" ]]; then
     timeout 15 docker volume create "$TEST_VOLUME" >/dev/null
     timeout 30 docker run -d --name "$TEST_NAME" \
         -v "${TEST_VOLUME}:${RESTORE_TEST_DATA_MOUNT}" \
-        -p "${RESTORE_TEST_PORT}:3000" \
+        "${test_net_args[@]}" \
         "$TEST_IMAGE" >/dev/null \
         || die "Failed to start the isolated test-restore container from ${TEST_IMAGE}."
 
@@ -767,9 +854,14 @@ if [[ "$MODE" == "test-restore" ]]; then
     timeout "$RESTORE_TIMEOUT" docker stop "$TEST_NAME" >/dev/null \
         || die "Test-restore container ${TEST_NAME} did not stop cleanly after its initial boot."
 
-    restore_pipeline "$TEST_NAME" "${TEST_RESTORE_DB_CMD:-}" "$RESTORE_TEST_PORT"
+    restore_pipeline "$TEST_NAME" "$test_db_hook" "$RESTORE_TEST_PORT"
 
     log INFO "Test-restore of ${ARCHIVE_NAME} PASSED mechanical checks (fetch, integrity, extraction, file placement, container health)."
-    send_mail_raw "Gitea test-restore PASSED on $(hostname)" "$(printf 'Test-restore of %s completed and the container stayed healthy.\n\nDB restore hook configured: %s\n(If not configured, this run did not validate the database import step - see script header.)\n' "$ARCHIVE_NAME" "$( [[ -n "${TEST_RESTORE_DB_CMD:-}" ]] && echo yes || echo no )")"
+    if [[ -n "$test_db_hook" ]]; then
+        db_note="Database: imported and checked."
+    else
+        db_note="Database: NOT TESTED. This run covered files only."
+    fi
+    send_mail_raw "Gitea test-restore PASSED on $(hostname)" "$(printf 'Test-restore of %s passed.\n\n%s\n' "$ARCHIVE_NAME" "$db_note")"
     exit 0
 fi
