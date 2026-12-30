@@ -2,9 +2,11 @@
 #
 # gitea-restore.sh
 # 2026-12-30
-# Version: v3.1.0
+# Version: v3.1.1
 #
 # CHANGELOG:
+#   v3.1.1 - Archives downloaded for --dry-run or --test-restore are removed
+#            on exit. They were kept forever, one full dump per weekly run.
 #   v3.1.0 - --test-restore can now import the database. Set
 #            TEST_RESTORE_DB_IMAGE to start a throwaway MySQL container on
 #            an internal (no outbound) network, import gitea-db.sql with
@@ -475,6 +477,15 @@ TIMESTAMP="$(date '+%Y%m%d-%H%M%S')"
 # archive is confirmed present and has passed integrity verification.
 # ---------------------------------------------------------------------------
 FAILED_CONTEXT="Resolving archive"
+# An archive downloaded for --dry-run or --test-restore is a disposable copy,
+# removed on exit. --restore keeps it for a retry; --local-file is never touched.
+FETCHED_ARCHIVE=""
+cleanup_fetched() {
+    if [[ -n "$FETCHED_ARCHIVE" ]]; then
+        rm -f -- "$FETCHED_ARCHIVE" || log WARN "Could not remove ${FETCHED_ARCHIVE}."
+    fi
+}
+trap cleanup_fetched EXIT
 if [[ -n "$LOCAL_FILE" ]]; then
     [[ -f "$LOCAL_FILE" ]] || die "--local-file not found: ${LOCAL_FILE}"
     ARCHIVE_LOCAL_PATH="$LOCAL_FILE"
@@ -494,6 +505,8 @@ else
     # transfer step / README.md "Transport" for why this tradeoff was
     # accepted.
     FAILED_CONTEXT="Fetching archive from NAS"
+    # Set before the download so a partial file is removed too.
+    [[ "$MODE" == "restore" ]] || FETCHED_ARCHIVE="$ARCHIVE_LOCAL_PATH"
     fetch_attempt=1
     fetch_ok=0
     while (( fetch_attempt <= MAX_TRANSFER_ATTEMPTS )); do
@@ -793,6 +806,8 @@ if [[ "$MODE" == "test-restore" ]]; then
         timeout 60 docker rm -f -v "$TEST_DB_NAME" >/dev/null 2>&1 || true
         timeout 15 docker network rm "$TEST_NET" >/dev/null 2>&1 || true
         rm -rf "$EXTRACT_DIR"
+        # This trap replaced the earlier one, so do its work here.
+        cleanup_fetched
     }
     TEST_DB_NAME="${TEST_NAME}-db"
     TEST_NET="${TEST_NAME}-net"
