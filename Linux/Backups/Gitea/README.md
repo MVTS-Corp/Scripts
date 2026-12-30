@@ -82,6 +82,9 @@ avoided.
   safe to run any time, including on a schedule), or `--restore --confirm`
   for the real, disruptive restore into the production container. See
   "Restore" below.
+- `restore-db-mysql.sh` - replaces the database in a MySQL container with
+  a dump's `gitea-db.sql`, after saving the current one. Optional; see
+  "Restore" below.
 - `lib/transport.sh` - the NAS transport backend for all three
   `TRANSFER_METHOD` options (see "Transport" above). Sourced by both
   scripts; must be deployed alongside them, not left behind - see Quick
@@ -188,6 +191,7 @@ one place `GITEA_BACKUP_CONF` (or its default) tells it to.
 | `RESTORE_TIMEOUT` | Optional (`21600`) | Bounds each disruptive restore step. |
 | `DB_RESTORE_CMD` | Optional, blank by default | Real `--restore` DB import hook. See "Restore" below - deliberately not guessed at. |
 | `TEST_RESTORE_DB_CMD` | Optional, blank by default | `--test-restore`-only DB import hook, deliberately separate from `DB_RESTORE_CMD`. See "Restore" below. |
+| `TEST_RESTORE_DB_IMAGE` | Optional, blank by default | MySQL image for a throwaway `--test-restore` database. Imports the dump and checks `/api/healthz`. See "Restore" below. |
 | `RESTORE_TEST_CONTAINER_PREFIX` | Optional (`gitea-test-restore`) | Name prefix for the throwaway `--test-restore` container. |
 | `RESTORE_TEST_PORT` | Optional (`3080`) | Host port the throwaway `--test-restore` web UI is published on. |
 | `RESTORE_TEST_DATA_MOUNT` | Optional (`/data`) | Volume mount point used for `--test-restore`. Adjust if your image doesn't use a single `/data` volume. |
@@ -225,7 +229,7 @@ No clone needed - fetch just the files in this folder (including the
 ```bash
 mkdir -p gitea-backup/lib && cd gitea-backup
 BASE="https://raw.githubusercontent.com/MVTS-Corp/Scripts/main/Linux/Backups/Gitea"
-for f in gitea-backup.sh gitea-restore.sh gitea-backup.conf README.md; do
+for f in gitea-backup.sh gitea-restore.sh restore-db-mysql.sh gitea-backup.conf README.md; do
     curl -fsSL "$BASE/$f" -o "$f"
 done
 curl -fsSL "$BASE/lib/transport.sh" -o lib/transport.sh
@@ -433,7 +437,7 @@ SSH key and known_hosts file from steps 3 and 4:
 
 ```bash
 sudo mkdir -p /opt/gitea-backup
-sudo cp -r gitea-backup.sh gitea-restore.sh lib gitea-backup.conf /opt/gitea-backup/
+sudo cp -r gitea-backup.sh gitea-restore.sh restore-db-mysql.sh lib gitea-backup.conf /opt/gitea-backup/
 sudo chmod +x /opt/gitea-backup/gitea-backup.sh /opt/gitea-backup/gitea-restore.sh
 sudo chmod 600 /opt/gitea-backup/gitea-backup.conf
 sudo nano /opt/gitea-backup/gitea-backup.conf   # fill in every value
@@ -532,10 +536,17 @@ sudo crontab -e
 0 3 * * 0 /opt/gitea-backup/gitea-restore.sh --test-restore >> /var/log/gitea-restore-cron.log 2>&1
 ```
 
-Unless `TEST_RESTORE_DB_CMD` is set to a real non-production test
-database, a test-restore does not exercise the database import step (that
-would require reaching a real DB, which isolation deliberately prevents by
-default) - it validates that the archive is fetchable and intact and that
+For MySQL, set `TEST_RESTORE_DB_IMAGE` to the version production runs.
+The test-restore then starts a throwaway database on an internal network
+(no outbound access, no published ports), imports the dump into it, and
+passes only if Gitea's `/api/healthz` does. To import on a real restore
+too, point `DB_RESTORE_CMD` at `restore-db-mysql.sh` (example in the
+config). The database it replaces is saved as `pre-restore-db-*.sql` in
+`RESTORE_STAGING_DIR`; it holds account data, so delete it once the
+restore is verified.
+
+With neither `TEST_RESTORE_DB_IMAGE` nor `TEST_RESTORE_DB_CMD` set, a
+test-restore does not exercise the database import step - it validates that the archive is fetchable and intact and that
 repository/data files place correctly into a real Gitea container layout,
 which is most of what actually goes wrong in a real restore. The
 completion email states whether the DB step was exercised.
@@ -665,6 +676,8 @@ a crash.
 **`gitea-restore.sh` dies with "GITEA_REPO_ROOT is not set"** - this value
 has no safe default and is required before any restore mode, including
 `--check`, will run. See Quick Start step 1b.
+
+(The next two entries apply only when no test database is configured.)
 
 **A `--test-restore` run logs a WARN that the HTTP health endpoint didn't
 respond** - informational only, not a failure. Expected when Gitea is
